@@ -4,6 +4,8 @@
 
 中文简介：一个把 DirtyWrap（CVE-2026-145930）页缓存写原语、netd 域 root shell、crash_dump64 域桥、libc++ hook、init tid=1 触发、vendor_modprobe 加载内核模块（关 SELinux + KernelSU）串起来的单文件研究工具。**仅用于安全研究，限自有/授权设备。**
 
+**目标设备要求：** 目标设备须为运行未修补 DirtyWrap（CVE-2026-145930）内核且已加载 tls（kTLS）模块的 aarch64 Android 机型，同时具备 adb shell 权限、未关闭系统日志缓冲，且内核处于匹配的 GKI KMI、未强制校验模块签名（CONFIG_MODULE_SIG_FORCE 关闭）并保留 AOSP 默认的 crash_dump 与 init → vendor_modprobe SELinux 策略链路。
+
 > [!WARNING]
 > **Research only.** This tool sets SELinux to Permissive and loads a third-party kernel module while running. Do not use it on a daily driver or on devices you do not own. All changes are in-memory (page cache) and vanish on reboot, but the LKM + permissive SELinux window is a real security risk. Use at your own risk.
 
