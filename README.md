@@ -70,7 +70,7 @@ Other subcommands:
 /data/local/tmp/dw_netd_root_full setup            # stage 0 only: netd-domain root shell on 127.0.0.1:45678
 /data/local/tmp/dw_netd_root_full shell "id"       # run a command in the netd-domain root shell
 /data/local/tmp/dw_netd_root_full shell            # interactive netd-domain root shell
-/data/local/tmp/dw_netd_root_full restore          # restore iptables page cache + kill the 45678 payload
+/data/local/tmp/dw_netd_root_full restore          # restore the iptables snapshot saved by setup + kill the 45678 payload
 ```
 
 **Recovery:** reboot the device. Page-cache patches, the LKM and SELinux state all reset.
@@ -184,6 +184,7 @@ The single binary was designed to be reusable in two dimensions:
 ### 1. Same KMI family (different device / OTA, same `androidN-M.m`)
 
 - **iptables entry offset is parsed at runtime**: reads the ELF header `e_entry` and the matching `PT_LOAD` segment, so an OTA that moves the entry no longer breaks the tool. Candidates tried in order: `/system/bin/iptables`, `/system/bin/ip6tables`, `/system/bin/iptables-restore`.
+- **No device-specific restore blob**: `setup` snapshots the original bytes of the resolved iptables entry region to `/data/local/tmp/dwroot/iptables.orig` (metadata in `iptables.meta`) before patching; `restore` writes that snapshot back. If no candidate ELF entry can be parsed, `setup` refuses instead of falling back to a fixed offset.
 - **KMI is auto-detected** from `uname -r` (`androidN-M.m`) and written into `dwroot.conf` as `kmi=`; the matching `dfroot.ko` is selected at runtime by `select_ko_image()`.
 - **libc++.so hook is fully dynamic**: `elf_parser.c` resolves `_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC1ERS3_` from `.dynsym/.dynstr`, skips a leading BTI/PAC instruction, and picks a code cave in the executable segment (tail-page slack first). Same-KMI cross-minor-version module loading works because `same_magic()` skips the version string and `__versions` is empty (no symbol CRC checks).
 
@@ -247,7 +248,7 @@ android-root-research/
 Requirements: Android NDK **r28c** (or newer), Linux or macOS (bash); Docker only if you want to rebuild the `.ko`.
 
 ```bash
-# 1. build the single binary (uses prebuilt files/ blobs, incl. dfroot-*.ko)
+# 1. build the single binary (rebuilds bootstrap from src/bootstrap.c; uses prebuilt files/ blobs, incl. dfroot-*.ko)
 NDK=/path/to/android-ndk-r28c ./build/build.sh
 # -> files/dw_netd_root_full
 ```

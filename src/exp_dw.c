@@ -317,11 +317,13 @@ static int read_device_versions(int *andr, int *major, int *minor) {
     const char *m = strstr(u.release, "android");
     if (!m) {
         printf("uname -r is missing Android version, trying getprop\n");
-        char vendor_ver[5];
+        char vendor_ver[5] = {0};
         char release[15];
         FILE *f = popen("getprop ro.vendor.build.version.release", "r");
-        fgets(vendor_ver, sizeof(vendor_ver), f);
+        if (!f) return -1;
+        if (!fgets(vendor_ver, sizeof(vendor_ver), f)) { pclose(f); return -1; }
         pclose(f);
+        if (!vendor_ver[0]) return -1;
         sprintf(release, "android");
         sprintf(eos(release), "%s", vendor_ver);
         m = release;
@@ -464,13 +466,17 @@ static const char *detect_ko_target(void) {
         if (access(candidates[i], F_OK) == 0)
             return candidates[i];
     }
-    return candidates[0];
+    return NULL;
 }
 
 static int setup(void) {
     snprintf(g_run_tag, sizeof(g_run_tag), "%d", (int)getpid());
 
     const char *ko_target = detect_ko_target();
+    if (!ko_target) {
+        printf("ERROR: no candidate vendor .so found for the module image\n");
+        return 2;
+    }
     libcxx_ko_target = libcxx_data + libcxx_ko_target_off;
     strncpy(libcxx_ko_target, ko_target, 63);
     libcxx_ko_target[63] = '\0';

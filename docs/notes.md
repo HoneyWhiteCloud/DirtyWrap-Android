@@ -61,8 +61,13 @@ Reboot to restore Enforcing.
 
 - **ELF entry dynamic parse**: `elf_entry_offset()` reads ELF64 header, finds the PT_LOAD containing
   `e_entry`, computes `file_offset = p_offset + (e_entry - p_vaddr)`.
+- **Restore snapshot instead of an embedded ROM blob**: `cmd_setup()` saves the original bytes of
+  the resolved iptables entry region under `/data/local/tmp/dwroot/` before patching; `cmd_restore()`
+  only restores that snapshot after checking the target still contains the expected payload.
+  There is no hardcoded iptables offset or original-byte blob in the binary.
 - **KMI auto-detect**: parse `androidN-M.m` from `uname -r`, write `kmi=` into `dwroot.conf`;
-  `exp_dw.c:select_ko_image()` picks the matching embedded `dfroot.ko`.
+  `exp_dw.c:select_ko_image()` picks the matching embedded `dfroot.ko`. If the KMI cannot be
+  detected, `bootstrap` omits `--kmi` so `ksud` auto-detects it instead of assuming a test-device KMI.
 - **libc++ symbol dynamic resolve**: `elf_parser.c:find_hook_target()` reads `.dynsym`/`.dynstr`,
   resolves `_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC1ERS3_`, skips PACIASP/PACIBSP/BTI/BTI c
   (advances +4), and finds a code cave (`find_code_cave`: tail-page slack first, then the largest zero run).
@@ -82,3 +87,18 @@ Reboot to restore Enforcing.
   RX PT_LOAD tail `0xf6d80` (640B slack), hook at `0xa49fc` (after +4), `B` distance `0x4e388` (in +/-128MB).
 - `/apex/com.android.runtime/bin/crash_dump64` is `crash_dump_exec`; `/vendor/lib64/libbinderdebug.so`
   and `libstagefright_aidl_bufferpool2.so` are `vendor_file`.
+
+## 6. Device/OEM-specific items kept intentionally
+
+- `src/dfroot.c` optionally patches Oppo/OnePlus hooks (`oplus_exe_block_ret_handler`,
+  `oplus_root_check_post_handler`) and Samsung DEFEX hooks (`task_defex_enforce`,
+  `task_defex_user_exec`). These are symbol-presence-based compatibility patches: if the symbol is
+  absent they are skipped, so they are not required on other devices.
+- `src/bootstrap.c` sets the `steady` partition read-only when present (Oplus-specific) and defaults
+  the manager package to `com.sukisu.nova` (SukiSU Nova); both are configurable/conditional and are
+  not tied to a single device model.
+- The embedded `dfroot-*.ko` files are KMI-specific ddK-min builds, not per-model kernel dumps.
+  `files/ksud` is the generic SukiSU Nova `ksud` binary. Neither contains a model-name allowlist.
+- `src/dfroot.c` writes the first byte of `selinux_state` assuming the tested kernel layout
+  (`CONFIG_SECURITY_SELINUX_DEVELOP=y`, `CONFIG_RANDSTRUCT_NONE=y`); this remains a kernel-config
+  assumption to validate on new targets.

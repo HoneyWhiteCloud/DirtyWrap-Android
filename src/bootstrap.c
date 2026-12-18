@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -37,11 +38,22 @@ struct config {
 
 static void defaults(struct config *c) {
     strcpy(c->su_manager, "com.sukisu.nova");
-    strcpy(c->kmi, "android15-6.6");
+    c->kmi[0] = '\0';
     c->run_id[0] = '\0';
     c->soft_reboot = 0;
     c->disable_modules = 0;
     c->allow_shell = 1;
+}
+
+static void detect_kmi(char *out, size_t outsz) {
+    struct utsname u;
+    out[0] = '\0';
+    if (uname(&u) != 0) return;
+    const char *m = strstr(u.release, "android");
+    if (!m) return;
+    int andr = atoi(m + 7), maj = 0, min = 0;
+    if (sscanf(u.release, "%d.%d", &maj, &min) == 2 && andr > 0)
+        snprintf(out, outsz, "android%d-%d.%d", andr, maj, min);
 }
 
 static int read_config(struct config *c) {
@@ -75,6 +87,8 @@ static int read_config(struct config *c) {
         else if (!strcmp(key, "run_id"))
             snprintf(c->run_id, sizeof(c->run_id), "%s", val);
     }
+    if (c->kmi[0] == '\0')
+        detect_kmi(c->kmi, sizeof(c->kmi));
     return 0;
 }
 
@@ -106,7 +120,7 @@ static int should_ro(const char *name)
     size_t len = strlen(name);
     if (!strcmp(name, "super"))  return 1;
     if (!strcmp(name, "misc"))   return 1;
-    if (!strcmp(name, "steady")) return 1;
+    if (!strcmp(name, "steady")) return 1; /* Oplus-specific partition */
     if (len >= 2 && name[len - 2] == '_' &&
         (name[len - 1] == 'a' || name[len - 1] == 'b'))
         return 1;
@@ -272,8 +286,10 @@ int main(void)
     int i = 0;
     late_load_argv[i++] = (char *)stage_path("ksud");
     late_load_argv[i++] = "late-load";
-    late_load_argv[i++] = "--kmi";
-    late_load_argv[i++] = cfg.kmi;
+    if (cfg.kmi[0] != '\0') {
+        late_load_argv[i++] = "--kmi";
+        late_load_argv[i++] = cfg.kmi;
+    }
     if (cfg.allow_shell)
         late_load_argv[i++] = "--allow-shell";
     late_load_argv[i++] = "--package-name";

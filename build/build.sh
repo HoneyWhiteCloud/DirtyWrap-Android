@@ -23,6 +23,10 @@ rm -rf "$WORK"
 mkdir -p "$WORK/blobs" "$WORK/ko"
 
 # 1. blobs embedded via .incbin
+cp "$ROOT/files/netd_shell_payload_v2.bin" "$WORK/blobs/netd_payload.bin"
+# bootstrap is built from source so its runtime defaults stay in sync with src/bootstrap.c
+$CC -O2 -static -fno-stack-protector -fomit-frame-pointer \
+    -o "$ROOT/files/bootstrap" "$ROOT/src/bootstrap.c" -Wl,-z,max-page-size=16384
 cp "$ROOT/files/bootstrap"    "$WORK/blobs/bootstrap"
 cp "$ROOT/files/ksud"         "$WORK/blobs/ksud"
 cp "$ROOT/files/splicehelper" "$WORK/splicehelper"
