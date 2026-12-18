@@ -306,6 +306,7 @@ Reboot the phone and run `full` again from a clean Enforcing state.
 - DirtyWrap (CVE-2026-145930) - https://agus.red/DirtyWrap
 - DFRoot - https://github.com/diabl0w/DFRoot
 - DWRoot (DirtyWrap port of DFRoot) - https://github.com/VoidInTheShell/DWRoot
+- LSPrivilege (CVE-2026-43284 / DirtyFrag backend reference) - https://github.com/LSPosed/LSPrivilege
 - SukiSU Nova ksud v3.0.0 - https://github.com/SukiSU-Nova/SukiSU-Nova
 
 ---
@@ -315,6 +316,7 @@ Reboot the phone and run `full` again from a clean Enforcing state.
 - DirtyWrap research & PoC: Juan Agustin Niccolini (@agusnicco) - https://agus.red/DirtyWrap
 - DFRoot: diabl0w - https://github.com/diabl0w/DFRoot (GPL-2.0)
 - DWRoot: VoidInTheShell - https://github.com/VoidInTheShell/DWRoot (GPL-2.0)
+- LSPrivilege: LSPosed - https://github.com/LSPosed/LSPrivilege (Apache-2.0) — reference for the CVE-2026-43284 DirtyFrag backend logic (16-byte aligned hook save/restore, page-cache cleanup, strict KMI matching); no upstream source is vendored.
 - The netd-domain shell chain, ELF-entry / KMI auto-detection, cross-KMI packaging and single-file integration: this repo.
 
 **License: GPL-2.0** (inherited from DFRoot/DWRoot; see `LICENSE`).
