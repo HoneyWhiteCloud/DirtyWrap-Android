@@ -102,3 +102,30 @@ Reboot to restore Enforcing.
 - `src/dfroot.c` writes the first byte of `selinux_state` assuming the tested kernel layout
   (`CONFIG_SECURITY_SELINUX_DEVELOP=y`, `CONFIG_RANDSTRUCT_NONE=y`); this remains a kernel-config
   assumption to validate on new targets.
+
+## 7. LSPrivilege CVE-2026-43284 alignment
+
+Reference: LSPrivilege's original 43284 backend (`app/src/main/cpp/backends/43284glued/exp.c`
+at pre-removal commit `23247e414d3b811ea9668ff366396a235a5f43d4`). The following logic was
+adopted without copying the unrelated ESP/IpSec transport:
+
+- **16-byte aligned hook save/restore** (`patch_hook()` / `cleanup()`): shellcode is padded to a
+  16-byte multiple; the shellcode region is saved/restored at its exact offset, while the branch
+  is written into a saved 16-byte block aligned around the hook word (`hook_off & ~15`). The old
+  code saved only 4 bytes at `hook_off` and wrote a 4-byte branch, which could not restore the
+  surrounding block after a partial/split run.
+- **No blind idempotence**: if the hook site already contains a branch equal to ours, `patch_hook`
+  now refuses to continue instead of returning success. That branch may belong to a different
+  shellcode; stacking a second hook would corrupt the library.
+- **Best-effort page-cache drop**: after restoring libc++.so, `cleanup()` calls
+  `posix_fadvise(POSIX_FADV_DONTNEED)` on `crash_dump64` and the vendor carrier. This is the same
+  cleanup idea as LSPrivilege's `fadvise_drop()`; reboot is still the authoritative reset.
+- **Per-run identity**: the one-shot mutex becomes `/dev/df<8 hex chars>` using pid+urandom, so a
+  pid reused after reboot cannot hit a stale `/dev/df*` file; an existing same-tag mutex is removed.
+  `/dev/dwdone*`/`/dev/dwfail*` markers use the same tag.
+- **Fail early, not mid-write**: `preflight_paths()` checks the fixed chain paths before touching
+  any page cache; KMI selection now requires an exact `androidN-major.minor` match (no
+  cross-android-release fallback); vendor candidates are probed with `F_OK` and setup aborts
+  instead of patching the first non-existent candidate.
+- **Bridge diagnostics**: `read_vendor_content()` handles partial reads and reports splicehelper
+  exit codes (open/read/write/pipe-sanitized) instead of only a hex status.
