@@ -81,7 +81,16 @@ Reboot to restore Enforcing.
   Same KMI across minor versions works because `same_magic()` ignores the version prefix when the
   module has CRCs and `dfroot.ko` has an empty `__versions` section (no CRC checks at all).
 
-## 5. Tested device facts (OnePlus CPH2653, Android 16)
+## 5. Runtime logging
+
+- `src/dw_log.c` / `src/dw_log.h` wrap stdout/stderr calls in the main binary. At startup the
+  program resolves its own directory through `/proc/self/exe` and creates
+  `dirtywrap_<YYYYMMDD_HHMMSS>.log` there (a numeric suffix is added if the name already exists).
+- Console output keeps its original stdout/stderr stream and ordering; the log file receives the
+  same bytes with a `[YYYY-MM-DD HH:MM:SS.mmm]` prefix on every line, plus a startup header and an
+  exit-code footer. The active path is printed as `[*] log file: ...`.
+
+## 6. Tested device facts (OnePlus CPH2653, Android 16)
 
 - Kernel `6.6.144-android15-8-g93e223c276e7-abogki500782043-4k`, KMI `android15-6.6`.
 - `CONFIG_MODULES=y`, `CONFIG_MODVERSIONS=y`, `CONFIG_MODULE_SIG=y` (FORCE off), `CONFIG_KPROBES=y`,
@@ -93,7 +102,7 @@ Reboot to restore Enforcing.
 - `/apex/com.android.runtime/bin/crash_dump64` is `crash_dump_exec`; `/vendor/lib64/libbinderdebug.so`
   and `libstagefright_aidl_bufferpool2.so` are `vendor_file`.
 
-## 6. Device/OEM-specific items kept intentionally
+## 7. Device/OEM-specific items kept intentionally
 
 - `src/dfroot.c` optionally patches Oppo/OnePlus hooks (`oplus_exe_block_ret_handler`,
   `oplus_root_check_post_handler`) and Samsung DEFEX hooks (`task_defex_enforce`,
@@ -108,7 +117,7 @@ Reboot to restore Enforcing.
   (`CONFIG_SECURITY_SELINUX_DEVELOP=y`, `CONFIG_RANDSTRUCT_NONE=y`); this remains a kernel-config
   assumption to validate on new targets.
 
-## 7. LSPrivilege CVE-2026-43284 alignment
+## 8. LSPrivilege CVE-2026-43284 alignment
 
 Reference: LSPrivilege's original 43284 backend (`app/src/main/cpp/backends/43284glued/exp.c`
 at pre-removal commit `23247e414d3b811ea9668ff366396a235a5f43d4`). The following logic was

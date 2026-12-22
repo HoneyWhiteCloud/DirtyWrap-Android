@@ -6,6 +6,7 @@
 #include <linux/elf.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include "dw_log.h"
 
 static int read_full(int fd, void *buf, size_t len, uint64_t off) {
     size_t done = 0;

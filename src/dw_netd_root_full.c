@@ -21,6 +21,7 @@
 #include <sys/time.h>
 #include <limits.h>
 #include "dw_race.h"
+#include "dw_log.h"
 
 #ifndef SOL_TLS
 #define SOL_TLS 282
@@ -913,7 +914,7 @@ static int cmd_full(int argc, char **argv) {
     return 0;
 }
 
-int main(int argc, char **argv) {
+static int dw_main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s setup | shell [cmd...] | restore | stage1 | full\n", argv[0]); return 2; }
     if (!strcmp(argv[1], "setup") || !strcmp(argv[1], "restore") || !strcmp(argv[1], "stage1") || !strcmp(argv[1], "full")) {
         mkdir(DW_STAGE_DIR, 0700);
@@ -934,4 +935,11 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(argv[1], "shell")) return cmd_shell(argc, argv);
     fprintf(stderr, "unknown subcommand\n"); return 2;
+}
+
+int main(int argc, char **argv) {
+    dw_log_init(argc, argv);
+    int rc = dw_main(argc, argv);
+    dw_log_close(rc);
+    return rc;
 }

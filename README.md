@@ -76,6 +76,8 @@ Other subcommands:
 /data/local/tmp/dw_netd_root_full stage1           # Stage 1 only (crash_dump bridge -> libc++ hook -> LKM)
 ```
 
+Every run creates a timestamped log next to the executable, named `dirtywrap_<YYYYMMDD_HHMMSS>.log` (for example `dirtywrap_20261222_222826.log`). Console stdout/stderr is mirrored to the file with per-line timestamps; the active log path is printed at startup as `[*] log file: ...`.
+
 **Recovery:** reboot the device. Page-cache patches, the LKM and SELinux state all reset.
 
 > [!IMPORTANT]

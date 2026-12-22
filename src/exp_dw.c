@@ -30,6 +30,7 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include "dw_race.h"
+#include "dw_log.h"
 
 #ifndef SOL_TLS
 #define SOL_TLS 282

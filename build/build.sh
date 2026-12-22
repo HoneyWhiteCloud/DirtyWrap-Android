@@ -59,17 +59,18 @@ cp "$ROOT/files/splicehelper" "$WORK/splicehelper"
 cp "$ROOT/files"/dfroot-*.ko  "$WORK/ko/"
 
 # 2. sources
-cp "$ROOT/src/exp_dw.c" "$ROOT/src/elf_parser.c" "$ROOT/src/libcxx.S" "$ROOT/src/include.inc" "$ROOT/src/dw_race.h" "$ROOT/src/dw_netd_root_full.c" "$WORK/"
+cp "$ROOT/src/exp_dw.c" "$ROOT/src/elf_parser.c" "$ROOT/src/libcxx.S" "$ROOT/src/include.inc" "$ROOT/src/dw_race.h" "$ROOT/src/dw_log.h" "$ROOT/src/dw_log.c" "$ROOT/src/dw_netd_root_full.c" "$WORK/"
 cd "$WORK"
 
 # 3. compile objects
 $CC -O2 -static -fno-stack-protector -fomit-frame-pointer -I. -Dmain=exp_dw_main -c exp_dw.c -o exp_dw.o
 $CC -O2 -static -fno-stack-protector -fomit-frame-pointer -I. -c elf_parser.c -o elf_parser.o
 $CC -c libcxx.S -o libcxx.o
+$CC -O2 -static -fno-stack-protector -fomit-frame-pointer -I. -c dw_log.c -o dw_log.o
 $CC -O2 -static -fno-stack-protector -fomit-frame-pointer -I. -c dw_netd_root_full.c -o dw_netd_root.o
 
 # 4. link single static binary
-$CC -O2 -static -fno-stack-protector -fomit-frame-pointer -o dw_netd_root_full dw_netd_root.o exp_dw.o elf_parser.o libcxx.o -Wl,-z,max-page-size=16384
+$CC -O2 -static -fno-stack-protector -fomit-frame-pointer -o dw_netd_root_full dw_netd_root.o exp_dw.o elf_parser.o libcxx.o dw_log.o -Wl,-z,max-page-size=16384
 
 cp dw_netd_root_full "$ROOT/files/dw_netd_root_full"
 echo "built: $ROOT/files/dw_netd_root_full"
