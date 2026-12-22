@@ -23,7 +23,7 @@ It combines two independent research efforts into one chain:
 
 | Stage | What happens |
 |---|---|
-| **Stage 0** - netd root shell | DirtyWrap (kTLS `sk_msg_clone()` cursor-wrap) overwrites the page cache of `/system/bin/iptables` (entry offset parsed at runtime from the ELF header) with a 1028-byte payload. Toggling wifi / airplane-mode makes netd re-`fork+exec` `/system/bin/iptables-restore`; the new process runs in **`u:r:netd:s0`, uid 0** and opens a persistent root shell on `127.0.0.1:45678` (it answers netd's `#PING` keep-alive and drops supplementary groups). |
+| **Stage 0** - netd root shell | DirtyWrap overwrites the page cache of `/system/bin/iptables` with a small authenticated payload. The listener on `127.0.0.1:45678` requires a per-run 128-bit token before exposing a shell; readiness probes and shutdown use separate authenticated control modes. |
 | **Stage 1** - full root | The DWRoot chain (DirtyWrap port of DFRoot): overwrite `crash_dump64` with a `splicehelper` to get a `crash_dump`-domain bridge for `vendor_file` -> write `dfroot.ko` into a vendor `.so` -> hook `std::ostream::sentry` in `libc++.so` -> double-fork an orphan so init tid=1 reaps it and hits the hook -> shellcode sets `/proc/self/attr/exec = u:r:vendor_modprobe:s0` and execs `insmod` -> `dfroot.ko` sets `selinux_state = false` (SELinux permissive) and runs `bootstrap` -> `ksud late-load` (KernelSU/SukiSU, optional). |
 | **Result** | SELinux is **Permissive**; `full` drops you into a root shell re-labelled to **`u:r:su:s0`** with `uid=0 gid=0 groups=0`. |
 
@@ -64,7 +64,7 @@ chmod 755 /data/local/tmp/dw_netd_root_full
 /data/local/tmp/dw_netd_root_full full
 ```
 
-`full` runs stage 0 + stage 1 and then **drops you into the root shell** (prompt `:/ # `). Type `exit` to leave.
+`full` runs stage 0 + stage 1 and then **drops you into the root shell** (prompt `:/ # `). Type `exit` to leave. If the starting shell is already `uid 0` (for example a root ADB shell), `full` skips the redundant Stage 0 netd shell and runs Stage 1 directly.
 
 Other subcommands:
 
@@ -72,7 +72,8 @@ Other subcommands:
 /data/local/tmp/dw_netd_root_full setup            # stage 0 only: netd-domain root shell on 127.0.0.1:45678
 /data/local/tmp/dw_netd_root_full shell "id"       # run a command in the netd-domain root shell
 /data/local/tmp/dw_netd_root_full shell            # interactive netd-domain root shell
-/data/local/tmp/dw_netd_root_full restore          # restore the iptables snapshot saved by setup + kill the 45678 payload
+/data/local/tmp/dw_netd_root_full restore          # authenticated shutdown + exact iptables restore
+/data/local/tmp/dw_netd_root_full stage1           # Stage 1 only (crash_dump bridge -> libc++ hook -> LKM)
 ```
 
 **Recovery:** reboot the device. Page-cache patches, the LKM and SELinux state all reset.
@@ -142,7 +143,7 @@ shell domain (uid 2000, u:r:shell:s0, Enforcing)
  │
  ├─ Stage 0: dw_netd_root_full setup
  │    DirtyWrap (kTLS sk_msg cursor-wrap) → /system/bin/iptables @ e_entry (ELF-parsed)
- │      payload: 1028B freestanding netd_shell_payload_v2 (answers #PING; setgroups(0)/setgid(0)/setuid(0))
+ │      payload: authenticated freestanding netd_shell_payload_v2 (#PING + controlled shutdown)
  │    svc wifi / airplane-mode → netd re-forks iptables-restore → executes payload
  │    → persistent root shell on 127.0.0.1:45678 (u:r:netd:s0, uid 0)
  │
@@ -192,20 +193,21 @@ The single binary was designed to be reusable in two dimensions:
 
 ### 2. Cross KMI (android12-5.10 ... android17-6.18)
 
-All 8 KMI variants of `dfroot.ko` are compiled (ddK containers, `ghcr.io/ylarod/ddk-min:<kmi>-20260828`) and embedded in the binary:
+All 9 KMI variants of `dfroot.ko` are compiled and embedded in the binary (the 8 stock variants use ddK containers, `ghcr.io/ylarod/ddk-min:<kmi>-20260828`; `android13-6.1` is built against the target's 6.1.158 kernel config):
 
 | KMI | size | vermagic |
 |---|---|---|
 | android12-5.10 | 14520 | `5.10.252-dirty SMP preempt mod_unload modversions aarch64` |
 | android13-5.10 | 14784 | `5.10.245 SMP preempt mod_unload modversions aarch64` |
 | android13-5.15 | 13424 | `5.15.202-android13-5.15.202_r00-dirty ...` |
+| android13-6.1 | 10080 | `6.1.158-g0c90679a3d25 SMP preempt mod_unload aarch64` |
 | android14-5.15 | 13360 | `5.15.202-dirty ...` |
 | android14-6.1 | 10120 | `6.1.166-dirty ...` |
 | android15-6.6 | 10568 | `6.6.127-4k-g46a034eca005-dirty ...` |
 | android16-6.12 | 11040 | `6.12.76-4k ...` |
 | android17-6.18 | 11056 | `6.18.32-4k-g47cc22554442-dirty ...` |
 
-> **Status:** only `android15-6.6` has been validated on a real device. The other 7 KMI modules are built but untested; if you have a device on one of them, please try and report.
+> **Status:** only `android15-6.6` has been validated on a real device. The other 8 KMI modules are built but untested; if you have a device on one of them, please try and report.
 
 What may still differ per OEM / kernel (and where to look):
 
@@ -226,7 +228,7 @@ android-root-research/
 │   └── build.sh                # reproducible build (NDK r28c; optional ddK Docker for .ko)
 ├── files/                      # prebuilt artifacts (also embedded into dw_netd_root_full)
 │   ├── dw_netd_root_full       # ★ single self-contained aarch64 static binary (13.2 MB)
-│   ├── dfroot-*.ko             # 8 KMI variants of the LKM
+│   ├── dfroot-*.ko             # 9 KMI variants of the LKM
 │   ├── bootstrap               # usermodehelper payload (ksud late-load)
 │   ├── ksud                    # SukiSU Nova v3.0.0 ksud
 │   ├── splicehelper            # crash_dump64 bridge helper
@@ -250,7 +252,9 @@ android-root-research/
 Requirements: Android NDK **r28c** (or newer), Linux or macOS (bash); Docker only if you want to rebuild the `.ko`.
 
 ```bash
-# 1. build the single binary (rebuilds bootstrap from src/bootstrap.c; uses prebuilt files/ blobs, incl. dfroot-*.ko)
+# 1. build the single binary (rebuilds netd payload, splicehelper and bootstrap).
+# KMI modules must be newer than src/dfroot.c; ALLOW_PREBUILT_KO=1 explicitly
+# overrides the stale-module guard.
 NDK=/path/to/android-ndk-r28c ./build/build.sh
 # -> files/dw_netd_root_full
 ```
@@ -283,9 +287,9 @@ $CC -O2 -static src/bootstrap.c -o files/bootstrap -Wl,-z,max-page-size=16384
 - **Memory-only / temporary**: nothing is written to disk; a reboot restores everything (page cache, LKM unloaded, SELinux Enforcing). It is not a persistent root.
 - **Log buffer must stay on**: "Log buffer size = Off" (`persist.log.tag=S`) stops `LOG(INFO)` and the libc++ sentry hook never fires.
 - **Do not `setenforce 1`** inside the `u:r:su:s0` shell (no allow rules for `su`; the shell is killed). Reboot to restore Enforcing.
-- **DirtyWrap is probabilistic**: page-cache writes retry per 4 KB page (up to 400 attempts); an occasional `retry at 0x... (attempt 10)` line is normal.
-- **If `full` fails at stage 0 with `changed=0`**: the page cache may still hold a previous payload or the page was reclaimed; reboot and retry.
-- **Cross-KMI**: 7 of the 8 embedded `dfroot.ko` builds are untested on hardware.
+- **DirtyWrap uses two routes**: kernels with `splice_to_socket()` (>= 6.5) take the deterministic path first; older kernels fall back to the helper-thread race (records of at most 15 payload bytes, verified after every chunk). The full chain currently requires 4K kernel pages.
+- **If stage 0 fails full readback verification**: the page cache may hold a previous payload or a mixed write; use `restore` with a valid snapshot or reboot before retrying.
+- **Cross-KMI**: 8 of the 9 embedded `dfroot.ko` builds are untested on hardware.
 - **Only tested on OnePlus CPH2653 / Android 16 / 6.6.144-android15-8**.
 
 ---
@@ -301,7 +305,7 @@ No. The chain works without them (ksud late-load is skipped). If a KernelSU-comp
 **Why does `id` show `context=u:r:su:s0` at the end?**
 `full` writes `u:r:su:s0` into `/proc/self/attr/exec` before exec'ing the interactive `sh`. Because SELinux is Permissive, the requested context is applied. (The `shell` subcommand connects to the 45678 netd shell directly and stays `u:r:netd:s0`.)
 
-**The 45678 shell died / `changed=0`.**
+**The 45678 shell died or authentication fails.**
 Reboot the phone and run `full` again from a clean Enforcing state.
 
 **Where do the components come from?**

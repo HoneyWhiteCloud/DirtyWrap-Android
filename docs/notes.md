@@ -14,15 +14,16 @@ This file collects details that are too long for the main README.
   2. `splice(file -> pipe)` then `splice(pipe -> tls_sock, SPLICE_F_MORE)`   (slot 0 = file page)
   3. `send(socketpair_a, 16 bytes)` + `splice(socketpair_b -> pipe -> tls_sock, SPLICE_F_MORE)` (slot 1, fills the GCM tag room)
   4. `send(tls_sock, payload, MSG_MORE)`  -> cursor wrap -> payload lands on slot 0 = file page cache
-  5. `send(tls_sock, "Z", 1)` to flush; verify with `pread` / crash_dump-bridge read; retry if no change
+  5. `send(tls_sock, "Z", 1)` to flush; verify the complete range with `pread` / crash_dump-bridge read. Every attempt uses a newly created transport and is destroyed immediately afterwards
 - `splice_to_socket()` exists since ~6.5 (deterministic path). On older kernels the exploit needs a race.
+- The older-kernel race is implemented in `src/dw_race.h`: a helper thread sends one byte (`MSG_MORE`) and then the payload while the main thread splices a multi-segment pipe (file page + `16-n` socketpair filler + one-byte `vmsplice` gadget). Each record carries at most 15 payload bytes. The deterministic path is tried first once; if it makes no progress, the race path writes the remaining chunks with readback verification.
 - Affected: v4.20 .. before the fix (6.1.195 / 6.6.165 / 6.12.122 / 6.18.68 / 7.3.9 / 7.4-rc6).
 
 ## 2. The chain (why each step exists)
 
 1. **Stage 0 (netd)**: shell can read `/system/bin/iptables` (system_file) but cannot write it.
    DirtyWrap overwrites its page cache entry (`e_entry`, parsed at runtime) with a freestanding
-   1028-byte payload. Toggling wifi / airplane-mode makes netd re-`fork+exec`
+   payload carrying a per-run 128-bit authentication token. Toggling wifi / airplane-mode makes netd re-`fork+exec`
    `/system/bin/iptables-restore`; the new process inherits `u:r:netd:s0` + uid 0 and runs the
    payload. The payload answers netd's `#PING` keep-alive, clears supplementary groups
    (`setgroups(0)`, `setgid(0)`, `setuid(0)`) and listens on 127.0.0.1:45678, giving a persistent
@@ -71,10 +72,14 @@ Reboot to restore Enforcing.
 - **libc++ symbol dynamic resolve**: `elf_parser.c:find_hook_target()` reads `.dynsym`/`.dynstr`,
   resolves `_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC1ERS3_`, skips PACIASP/PACIBSP/BTI/BTI c
   (advances +4), and finds a code cave (`find_code_cave`: tail-page slack first, then the largest zero run).
-- **8 KMI LKMs**: compiled with ddK containers `ghcr.io/ylarod/ddk-min:<kmi>-20260828` for
-  android12-5.10, 13-5.10, 13-5.15, 14-5.15, 14-6.1, 15-6.6, 16-6.12, 17-6.18. Same KMI across
-  minor versions works because `same_magic()` ignores the version prefix when the module has CRCs
-  and `dfroot.ko` has an empty `__versions` section (no CRC checks at all).
+- **9 KMI LKMs**: the 8 stock variants use ddK containers `ghcr.io/ylarod/ddk-min:<kmi>-20260828`
+  for android12-5.10, 13-5.10, 13-5.15, 14-5.15, 14-6.1, 15-6.6, 16-6.12, 17-6.18. The
+  `android13-6.1` variant is built from the 6.1 source tree configured with the target's
+  `/proc/config.gz` (CONFIG_MODVERSIONS=n, CONFIG_MODULE_SIG=n) and kernel release
+  `6.1.158-g0c90679a3d25`, producing vermagic
+  `6.1.158-g0c90679a3d25 SMP preempt mod_unload aarch64` and no `__versions` section.
+  Same KMI across minor versions works because `same_magic()` ignores the version prefix when the
+  module has CRCs and `dfroot.ko` has an empty `__versions` section (no CRC checks at all).
 
 ## 5. Tested device facts (OnePlus CPH2653, Android 16)
 

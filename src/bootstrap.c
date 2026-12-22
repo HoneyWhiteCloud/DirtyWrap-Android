@@ -2,6 +2,7 @@
 // Reads a simple key=value config (written by the Windows tool before running
 // the exploit) and launches the SU manager's ksud late-load.
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +35,7 @@ struct config {
     int  soft_reboot;
     int  disable_modules;
     int  allow_shell;
+    int  set_ro;
 };
 
 static void defaults(struct config *c) {
@@ -43,6 +45,7 @@ static void defaults(struct config *c) {
     c->soft_reboot = 0;
     c->disable_modules = 0;
     c->allow_shell = 1;
+    c->set_ro = 0;
 }
 
 static void detect_kmi(char *out, size_t outsz) {
@@ -84,8 +87,18 @@ static int read_config(struct config *c) {
             c->disable_modules = !strcmp(val, "1");
         else if (!strcmp(key, "allow_shell"))
             c->allow_shell = !strcmp(val, "1");
+        else if (!strcmp(key, "set_ro"))
+            c->set_ro = !strcmp(val, "1");
         else if (!strcmp(key, "run_id"))
             snprintf(c->run_id, sizeof(c->run_id), "%s", val);
+    }
+    if (strlen(c->run_id) != 8)
+        return -1;
+    for (size_t i = 0; i < 8; i++) {
+        if (!((c->run_id[i] >= '0' && c->run_id[i] <= '9') ||
+              (c->run_id[i] >= 'a' && c->run_id[i] <= 'f') ||
+              (c->run_id[i] >= 'A' && c->run_id[i] <= 'F')))
+            return -1;
     }
     if (c->kmi[0] == '\0')
         detect_kmi(c->kmi, sizeof(c->kmi));
@@ -133,6 +146,7 @@ static int set_partitions_ro(void)
     if (!dir)
         return -1;
 
+    int failures = 0;
     struct dirent *ent;
     while ((ent = readdir(dir))) {
         if (!should_ro(ent->d_name))
@@ -142,19 +156,24 @@ static int set_partitions_ro(void)
         snprintf(path, sizeof(path), "/dev/block/by-name/%s", ent->d_name);
 
         int fd = open(path, O_RDONLY);
-        if (fd < 0)
+        if (fd < 0) {
+            failures++;
             continue;
+        }
 
         struct stat st;
-        if (fstat(fd, &st) == 0 && S_ISBLK(st.st_mode)) {
+        if (fstat(fd, &st) != 0 || !S_ISBLK(st.st_mode)) {
+            failures++;
+        } else {
             int on = 1;
-            ioctl(fd, BLKROSET, &on);
+            if (ioctl(fd, BLKROSET, &on) != 0)
+                failures++;
         }
         close(fd);
     }
 
     closedir(dir);
-    return 0;
+    return failures ? -1 : 0;
 }
 
 static int late_load_running(void)
@@ -195,21 +214,47 @@ static int run_ctx(const char *ctx, char *const argv[])
     if (pid == 0) {
         if (ctx) {
             int fd = open("/proc/self/attr/exec", O_WRONLY);
-            if (fd >= 0) { write(fd, ctx, strlen(ctx)); close(fd); }
+            if (fd < 0)
+                _exit(126);
+            size_t left = strlen(ctx);
+            const char *p = ctx;
+            while (left) {
+                ssize_t n = write(fd, p, left);
+                if (n < 0) {
+                    if (errno == EINTR)
+                        continue;
+                    close(fd);
+                    _exit(126);
+                }
+                if (n == 0) {
+                    close(fd);
+                    _exit(126);
+                }
+                p += n;
+                left -= n;
+            }
+            close(fd);
         }
         execv(argv[0], argv);
         _exit(127);
     }
     int status;
-    waitpid(pid, &status, 0);
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited != pid)
+        return -1;
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-static void touch(const char *path)
+static int touch(const char *path)
 {
     int fd = open(path, O_CREAT | O_WRONLY, 0666);
-    if (fd >= 0)
-        close(fd);
+    if (fd < 0)
+        return -1;
+    close(fd);
+    return 0;
 }
 
 /* persistent log - unlike /dev markers this survives soft-reboot */
@@ -230,16 +275,26 @@ static int disable_modules(void)
     if (!dir)
         return -1;
 
+    int failures = 0;
     struct dirent *ent;
     while ((ent = readdir(dir))) {
         if (ent->d_name[0] == '.')
             continue;
         char path[256];
         snprintf(path, sizeof(path), MODULES_DIR "/%s/disable", ent->d_name);
-        touch(path);
+        if (touch(path) != 0)
+            failures++;
     }
     closedir(dir);
-    return 0;
+    return failures ? -1 : 0;
+}
+
+static void critical_failure(const struct config *cfg, const char *msg)
+{
+    char marker[64];
+    snprintf(marker, sizeof(marker), "/dev/dwfail%s", cfg->run_id);
+    touch(marker);
+    blog(msg);
 }
 
 int main(void)
@@ -268,13 +323,14 @@ int main(void)
         touch("/dev/dfmw0");
 
     touch("/dev/dfm3");
-    if (set_partitions_ro())
+    if (cfg.set_ro && set_partitions_ro())
         touch("/dev/dfmw1");
 
     if (cfg.disable_modules) {
         touch("/dev/dfm4");
         if (disable_modules()) {
             touch("/dev/dfme1");
+            critical_failure(&cfg, "bootstrap: disable_modules FAILED");
             return 1;
         }
     }
@@ -304,6 +360,9 @@ int main(void)
     }
     if (ll_rc == 0) {
         touch("/dev/dfm6");
+        char ksu_done[64];
+        snprintf(ksu_done, sizeof(ksu_done), "/dev/dwksu%s", cfg.run_id);
+        touch(ksu_done);
         blog("bootstrap: late-load OK");
         /* post-late-load hook: su is now available; root.sh uses it to
          * install manager APKs and run any other root customization. */
@@ -321,7 +380,7 @@ int main(void)
         }
     } else {
         /* Non-fatal: SELinux is already permissive from the LKM; KernelSU is optional. */
-        blog("bootstrap: late-load FAILED/SKIPPED (non-fatal)");
+        blog("bootstrap: PARTIAL root done; optional ksud late-load FAILED/SKIPPED");
     }
 
     char done[64];

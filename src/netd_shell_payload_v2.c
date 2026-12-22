@@ -8,7 +8,7 @@ static inline s64 sys6(s64 n, s64 a, s64 b, s64 c, s64 d, s64 e, s64 f) {
 static s64 sc_read(s64 fd, void *b, u64 n) { return sys6(63, fd, (s64)(u64)b, n, 0, 0, 0); }
 static s64 sc_write(s64 fd, const void *b, u64 n) { return sys6(64, fd, (s64)(u64)b, n, 0, 0, 0); }
 static s64 sc_close(s64 fd) { return sys6(57, fd, 0, 0, 0, 0, 0); }
-static void sc_exit(int c) { sys6(93, c, 0, 0, 0, 0, 0); for (;;) {} }
+static __attribute__((noreturn)) void sc_exit(int c) { sys6(93, c, 0, 0, 0, 0, 0); for (;;) {} }
 static s64 sc_socket(int d, int t, int p) { return sys6(198, d, t, p, 0, 0, 0); }
 static s64 sc_bind(s64 fd, const void *a, u64 l) { return sys6(200, fd, (s64)(u64)a, l, 0, 0, 0); }
 static s64 sc_listen(s64 fd, int b) { return sys6(201, fd, b, 0, 0, 0, 0); }
@@ -21,8 +21,47 @@ static s64 sc_wait4(void) { return sys6(260, -1, 0, 1, 0, 0, 0); }
 static s64 sc_setgroups0(void) { return sys6(159, 0, 0, 0, 0, 0, 0); }
 static s64 sc_setgid0(void) { return sys6(144, 0, 0, 0, 0, 0, 0); }
 static s64 sc_setuid0(void) { return sys6(146, 0, 0, 0, 0, 0, 0); }
+static s64 sc_setsockopt(s64 fd, s64 level, s64 opt, const void *val, u64 len) { return sys6(208, fd, level, opt, (s64)(u64)val, len, 0); }
+static s64 sc_recv(s64 fd, void *b, u64 n) { return sys6(207, fd, (s64)(u64)b, n, 0, 0, 0); }
+static s64 sc_getppid(void) { return sys6(173, 0, 0, 0, 0, 0, 0); }
+static s64 sc_kill(s64 pid, s64 sig) { return sys6(129, pid, sig, 0, 0, 0, 0); }
+
+static const u8 auth_token[16] __attribute__((used)) = {
+    'D','W','A','U','T','H','_','V','1','_','0','0','0','0','0','0'
+};
+
+static int read_full(s64 fd, void *buf, u64 len) {
+    u8 *p = (u8 *)buf;
+    u64 done = 0;
+    while (done < len) {
+        s64 n = sc_recv(fd, p + done, len - done);
+        if (n == -4) continue;
+        if (n <= 0) return -1;
+        done += (u64)n;
+    }
+    return 0;
+}
+
+static int write_full(s64 fd, const void *buf, u64 len) {
+    const u8 *p = (const u8 *)buf;
+    u64 done = 0;
+    while (done < len) {
+        s64 n = sc_write(fd, p + done, len - done);
+        if (n == -4) continue;
+        if (n <= 0) return -1;
+        done += (u64)n;
+    }
+    return 0;
+}
+
+static int token_equal(const u8 *a, const u8 *b) {
+    u8 diff = 0;
+    for (int i = 0; i < 16; i++) diff |= a[i] ^ b[i];
+    return diff == 0;
+}
 
 static void child_loop(void) {
+    s64 ping_pid = sc_getppid();
     s64 s = sc_socket(2, 1, 0);
     if (s < 0) sc_exit(1);
     unsigned char sa[16];
@@ -35,23 +74,43 @@ static void child_loop(void) {
         if (c < 0) { sc_wait4(); continue; }
         s64 p = sc_clone_child();
         if (p == 0) {
-            sc_dup3(c, 0); sc_dup3(c, 1); sc_dup3(c, 2);
             if (s > 2) sc_close(s);
+            s64 tv[2]; tv[0] = 3; tv[1] = 0;
+            if (sc_setsockopt(c, 1, 20, tv, sizeof(tv)) < 0) sc_exit(1);
+            u8 received_token[16];
+            if (read_full(c, received_token, sizeof(received_token)) < 0) sc_exit(1);
+            if (!token_equal(received_token, auth_token)) sc_exit(1);
+            u8 mode;
+            if (read_full(c, &mode, 1) < 0) sc_exit(1);
+            if (mode == 'P') {
+                static const char ready[6] = "DWRDY1";
+                write_full(c, ready, sizeof(ready));
+                sc_exit(0);
+            }
+            if (mode == 'X') {
+                static const char stop[7] = "DWSTOP1";
+                write_full(c, stop, sizeof(stop));
+                sc_kill(ping_pid, 9);
+                sc_kill(sc_getppid(), 9);
+                sc_exit(0);
+            }
+            if (mode != 'S') sc_exit(1);
+            if (sc_dup3(c, 0) < 0 || sc_dup3(c, 1) < 0 || sc_dup3(c, 2) < 0) sc_exit(1);
             if (c > 2) sc_close(c);
             /* clean root credentials: no supplementary groups */
-            sc_setgroups0();
-            sc_setgid0();
-            sc_setuid0();
+            if (sc_setgroups0() < 0 || sc_setgid0() < 0 || sc_setuid0() < 0) sc_exit(1);
             char path[16];
             { const char *t = "/system/bin/sh"; for (int i = 0; i < 16; i++) path[i] = t[i]; }
             char a0[4]; a0[0] = 's'; a0[1] = 'h'; a0[2] = 0; a0[3] = 0;
             char *argv[2]; argv[0] = a0; argv[1] = 0;
             char e0[80];
-            { const char *t = "PATH=/system/bin:/vendor/bin:/data/local/tmp"; int i = 0; while (t[i]) { e0[i] = t[i]; i++; } e0[i] = 0; }
+            { const char *t = "PATH=/system/bin:/vendor/bin"; int i = 0; while (t[i]) { e0[i] = t[i]; i++; } e0[i] = 0; }
             char *envp[2]; envp[0] = e0; envp[1] = 0;
+            for (s64 fd = 3; fd <= 255; fd++) sc_close(fd);
             sc_execve(path, argv, envp);
             sc_exit(1);
         }
+        if (p < 0) sc_exit(1);
         if (c > 2) sc_close(c);
         sc_wait4();
     }
@@ -80,5 +139,6 @@ __attribute__((noreturn)) void _start(void) {
     asm volatile("bti c");
     s64 pid = sc_clone_child();
     if (pid == 0) { child_loop(); sc_exit(0); }
+    if (pid < 0) sc_exit(1);
     parent_loop(); sc_exit(0);
 }

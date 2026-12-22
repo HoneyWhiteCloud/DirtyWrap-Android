@@ -17,6 +17,9 @@ mutex_file:
 selinux_ctx:
     .asciz "u:r:vendor_modprobe:s0"
 selinux_ctx_end:
+fail_file:
+    .ascii "/dev/dwfail\0"
+    .skip 20, 0                            /* room for /dev/dwfail<8hex> */
 attr_exec:
     .asciz "/proc/self/attr/exec"
 exe_path:
@@ -27,8 +30,11 @@ ko_target:
     .balign 4
     .global libcxx_ko_target_off
     .global libcxx_mutex_off
+    .global libcxx_fail_off
 libcxx_mutex_off:
     .int mutex_file - libcxx_data
+libcxx_fail_off:
+    .int fail_file - libcxx_data
 libcxx_ko_target_off:
     .int ko_target - libcxx_data
 
@@ -40,9 +46,12 @@ libcxx_start:
     stp x4, x5, [sp, #-16]!
     stp x6, x7, [sp, #-16]!
     stp x8, x9, [sp, #-16]!
+    stp x10, x11, [sp, #-16]!
     stp x26, x27, [sp, #-16]!
     stp x28, x29, [sp, #-16]!
-    str x30, [sp, #-16]!
+    mrs x9, nzcv
+    stp x30, x9, [sp, #-16]!
+    mov x11, xzr             // 0 = still init; 1 = worker/grandchild
 
     // Detect root uid = 0
     mov     x8, SYS_getuid
@@ -67,6 +76,8 @@ libcxx_start:
 
     // return if fail to open (file exist)
     tbnz    w0, #31, return
+    mov     x8, #SYS_close
+    svc     0
 
     sub     sp, sp, 16
 
@@ -88,9 +99,11 @@ libcxx_start:
     str     w0, [sp, 8]         // save id
     add     sp, sp, 16
 
+    tbnz    w0, #31, fail       // clone failure leaves a failure marker
     cbnz    w0, return          // parent returns to init
 
     // ── worker child ──────────────────────────────────────────────────────
+    mov     x11, #1
     sub     sp, sp, 32
 
     // Fork grandchild: set SELinux exec context → execve insmod
@@ -101,6 +114,7 @@ libcxx_start:
     mov     x4, xzr
     mov     x8, #SYS_clone
     svc     0
+    tbnz    w0, #31, fail
     cbnz    w0, myexit
 
     // ── grandchild: insmod the KO as vendor_modprobe ──────────────────────
@@ -110,10 +124,19 @@ libcxx_start:
     movl    x2, (O_WRONLY|O_CLOEXEC)
     mov     x8, #SYS_openat
     svc     0
+    tbnz    w0, #31, fail
+    mov     x9, x0
     adr     x1, selinux_ctx
-    mov     x2, selinux_ctx_end - selinux_ctx
+    mov     x2, selinux_ctx_end - selinux_ctx - 1
+    mov     x0, x9
     mov     x8, #SYS_write
     svc     0
+    mov     x10, x0
+    mov     x0, x9
+    mov     x8, #SYS_close
+    svc     0
+    cmp     x10, selinux_ctx_end - selinux_ctx - 1
+    bne     fail
 
     // execve("/vendor/bin/insmod", [exe_path, ko_target, NULL], NULL)
     adr     x1, exe_path
@@ -127,15 +150,30 @@ libcxx_start:
     mov     x8, #SYS_execve
     svc     0
 
+fail:
+    mov     x0, -100
+    adr     x1, fail_file
+    movl    x2, (O_CREAT|O_EXCL|O_CLOEXEC)
+    mov     x3, #0600
+    mov     x8, #SYS_openat
+    svc     0
+    tbnz    w0, #31, fail_done
+    mov     x8, #SYS_close
+    svc     0
+fail_done:
+    cbz     x11, return         // init must return, never SYS_exit
+
 myexit:
     mov     x0, #1
     mov     x8, #SYS_exit
     svc     0
 
 return:
-    ldr x30, [sp], #16
+    ldp x30, x9, [sp], #16
+    msr nzcv, x9
     ldp x28, x29, [sp], #16
     ldp x26, x27, [sp], #16
+    ldp x10, x11, [sp], #16
     ldp x8, x9, [sp], #16
     ldp x6, x7, [sp], #16
     ldp x4, x5, [sp], #16

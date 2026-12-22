@@ -3,53 +3,81 @@
 #include <linux/kmod.h>
 #include <linux/kprobes.h>
 #include <linux/module.h>
-#include <linux/namei.h>
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("DFRoot LKM");
 
 typedef unsigned long (*kallsyms_lookup_name_t)(const char *name);
 typedef unsigned long (*module_kallsyms_lookup_name_t)(const char *name);
-typedef void *(*umh_setup_t)(const char *path, char **argv, char **envp, gfp_t gfp,
-                             void *init, void *cleanup, void *data);
-typedef int (*umh_exec_t)(void *info, int wait);
-typedef int  (*kern_path_t)(const char *, unsigned int, struct path *);
-typedef int  (*invalidate_t)(struct address_space *);
-typedef void (*path_put_t)(const struct path *);
+struct subprocess_info;
+typedef struct subprocess_info *(*umh_setup_t)(
+                             const char *path, char **argv, char **envp, gfp_t gfp,
+                             int (*init)(struct subprocess_info *info, struct cred *new),
+                             void (*cleanup)(struct subprocess_info *info), void *data);
+typedef int (*umh_exec_t)(struct subprocess_info *info, int wait);
 typedef int  (*insn_patch_t)(void *addrs[], u32 insns[], int cnt);
 
 static insn_patch_t insn_patch_text;
 
-static __nocfi void patch_fn_ret_zero(void *fn)
-{
-    void *addrs[3];
-    u32 insns[3];
+#define MAX_TEXT_PATCHES 6
 
-    addrs[0] = fn;
-    addrs[1] = (u8 *)fn + 4;
-    addrs[2] = (u8 *)fn + 8;
+struct text_patch {
+    void *addrs[3];
+    u32 original[3];
+};
+
+static struct text_patch text_patches[MAX_TEXT_PATCHES];
+static unsigned int text_patch_count;
+
+static __nocfi int patch_fn_ret_zero(void *fn)
+{
+    struct text_patch *patch;
+    u32 insns[3];
+    int ret;
+
+    if (text_patch_count >= MAX_TEXT_PATCHES)
+        return -EINVAL;
+
+    patch = &text_patches[text_patch_count++];
+    patch->addrs[0] = fn;
+    patch->addrs[1] = (u8 *)fn + 4;
+    patch->addrs[2] = (u8 *)fn + 8;
+    memcpy(patch->original, fn, sizeof(patch->original));
 
     insns[0] = 0xD503245F;  // BTI C  (valid landing pad, NOP when BTI not enforced)
     insns[1] = 0xD2800000;  // MOV x0, #0
     insns[2] = 0xD65F03C0;  // RET
 
-    if (insn_patch_text(addrs, insns, 3))
-        pr_warn("dfroot: patch failed at %px\n", fn);
+    ret = insn_patch_text(patch->addrs, insns, 3);
+    if (ret)
+        pr_warn("dfroot: patch failed at %px: %d\n", fn, ret);
+    return ret;
+}
+
+static __nocfi void restore_text_patches(void)
+{
+    struct text_patch *patch;
+    int ret;
+
+    while (text_patch_count) {
+        patch = &text_patches[--text_patch_count];
+        ret = insn_patch_text(patch->addrs, patch->original, 3);
+        if (ret)
+            pr_err("dfroot: failed to restore patch at %px: %d\n",
+                   patch->addrs[0], ret);
+    }
 }
 
 static int __nocfi __init dfroot_init(void)
 {
     kallsyms_lookup_name_t get_addr;
-    kern_path_t  kern_path_fn;
-    invalidate_t invalidate_fn;
-    path_put_t   path_put_fn;
-    struct path  p;
     umh_setup_t umh_setup;
     umh_exec_t  umh_exec;
     bool *selinux_state;
+    bool selinux_original;
     module_kallsyms_lookup_name_t mkln;
     struct kprobe kln_kp;
     void *avc_fn, *avc_noaudit_fn, *oplus_exe_fn, *oplus_root_fn, *defex_enforce_fn, *defex_umh_fn;
-    void *info;
+    struct subprocess_info *info;
     int ret;
 
     // UMH command to run
@@ -80,29 +108,29 @@ static int __nocfi __init dfroot_init(void)
 
     mkln = (module_kallsyms_lookup_name_t)get_addr("module_kallsyms_lookup_name");
 
-    // Invalidate page_cache for crash_dump64
-    // NOTE: this can cause issues if a process is currently executing
-    //   crash_dump64. We may want to revert to manual restore patching
-    kern_path_fn  = (kern_path_t) get_addr("kern_path");
-    invalidate_fn = (invalidate_t)get_addr("invalidate_inode_pages2");
-    path_put_fn   = (path_put_t)  get_addr("path_put");
-    if (!kern_path_fn || !invalidate_fn || !path_put_fn) {
-        pr_err("dfroot: cache drop symbols missing\n");
-    } else if (kern_path_fn("/apex/com.android.runtime/bin/crash_dump64",
-                            LOOKUP_FOLLOW, &p)) {
-        pr_err("dfroot: kern_path failed for crash_dump64\n");
-    } else {
-        invalidate_fn(p.dentry->d_inode->i_mapping);
-        path_put_fn(&p);
-        pr_info("dfroot: cleared page cache for crash_dump64\n");
-    }
-
-    // Disable SELinux
+    // Resolve every symbol needed by the mandatory paths before changing state.
     selinux_state = (bool *)get_addr("selinux_state");
+    umh_setup = (umh_setup_t)get_addr("call_usermodehelper_setup");
+    umh_exec  = (umh_exec_t)get_addr("call_usermodehelper_exec");
     if (!selinux_state) {
         pr_err("dfroot: selinux_state not found\n");
         return -EINVAL;
     }
+    if (!umh_setup || !umh_exec) {
+        pr_err("dfroot: usermodehelper symbols missing (setup=%px exec=%px)\n",
+               umh_setup, umh_exec);
+        return -EINVAL;
+    }
+
+    avc_fn = (void *)get_addr("avc_has_perm");
+    avc_noaudit_fn = (void *)get_addr("avc_has_perm_noaudit");
+    oplus_exe_fn = (void *)(mkln ? mkln("oplus_exe_block_ret_handler") : 0);
+    oplus_root_fn = (void *)(mkln ? mkln("oplus_root_check_post_handler") : 0);
+    defex_enforce_fn = (void *)get_addr("task_defex_enforce");
+    defex_umh_fn = (void *)get_addr("task_defex_user_exec");
+
+    // Disable SELinux
+    selinux_original = READ_ONCE(*selinux_state);
     WRITE_ONCE(*selinux_state, false);
     pr_info("dfroot: selinux_state permissive\n");
 
@@ -110,80 +138,86 @@ static int __nocfi __init dfroot_init(void)
     // write above is a no-op there — patch the SELinux checks themselves instead
     // (both: most denials surface through the noaudit path first).
     if (READ_ONCE(*selinux_state)) {
-        avc_fn = (void *)get_addr("avc_has_perm");
         if (!avc_fn)
             pr_err("dfroot: avc_has_perm not found, skipping\n");
         else {
-            patch_fn_ret_zero(avc_fn);
+            ret = patch_fn_ret_zero(avc_fn);
+            if (ret)
+                goto fail;
             pr_info("dfroot: avc_has_perm patched\n");
         }
 
-        avc_noaudit_fn = (void *)get_addr("avc_has_perm_noaudit");
         if (!avc_noaudit_fn)
             pr_err("dfroot: avc_has_perm_noaudit not found, skipping\n");
         else {
-            patch_fn_ret_zero(avc_noaudit_fn);
+            ret = patch_fn_ret_zero(avc_noaudit_fn);
+            if (ret)
+                goto fail;
             pr_info("dfroot: avc_has_perm_noaudit patched\n");
         }
     }
 
     // Oppo/OnePlus
-    oplus_exe_fn = (void *)(mkln ? mkln("oplus_exe_block_ret_handler") : 0);
     if (!oplus_exe_fn)
         pr_err("dfroot: oplus_exe_block_ret_handler not found, skipping\n");
     else {
-        patch_fn_ret_zero(oplus_exe_fn);
+        ret = patch_fn_ret_zero(oplus_exe_fn);
+        if (ret)
+            goto fail;
         pr_info("dfroot: oplus_exe_block_ret_handler patched\n");
     }
 
-    oplus_root_fn = (void *)(mkln ? mkln("oplus_root_check_post_handler") : 0);
     if (!oplus_root_fn)
         pr_err("dfroot: oplus_root_check_post_handler not found, skipping\n");
     else {
-        patch_fn_ret_zero(oplus_root_fn);
+        ret = patch_fn_ret_zero(oplus_root_fn);
+        if (ret)
+            goto fail;
         pr_info("dfroot: oplus_root_check_post_handler patched\n");
     }
 
     // Samsung
-    defex_enforce_fn = (void *)get_addr("task_defex_enforce");
     if (!defex_enforce_fn)
         pr_err("dfroot: task_defex_enforce not found, skipping\n");
     else {
-        patch_fn_ret_zero(defex_enforce_fn);
+        ret = patch_fn_ret_zero(defex_enforce_fn);
+        if (ret)
+            goto fail;
         pr_info("dfroot: task_defex_enforce patched\n");
     }
 
-    defex_umh_fn = (void *)get_addr("task_defex_user_exec");
     if (!defex_umh_fn)
         pr_err("dfroot: task_defex_user_exec not found, skipping\n");
     else {
-        patch_fn_ret_zero(defex_umh_fn);
+        ret = patch_fn_ret_zero(defex_umh_fn);
+        if (ret)
+            goto fail;
         pr_info("dfroot: task_defex_user_exec patched\n");
     }
 
     // Run UMH command
-    umh_setup = (umh_setup_t)get_addr("call_usermodehelper_setup");
-    umh_exec  = (umh_exec_t)get_addr("call_usermodehelper_exec");
-    if (!umh_setup || !umh_exec) {
-        pr_err("dfroot: usermodehelper symbols missing (setup=%px exec=%px)\n",
-               umh_setup, umh_exec);
-        return -EINVAL;
-    }
-
     info = umh_setup(sh, argv, envp, GFP_KERNEL, NULL, NULL, NULL);
     if (!info) {
         pr_err("dfroot: usermodehelper_setup: returned NULL\n");
-        return -EINVAL;
+        ret = -EINVAL;
+        goto fail;
     }
     // bypass CONFIG_STATIC_USERMODEHELPER_PATH="" overriding path to ""
-    ((struct subprocess_info *)info)->path = sh;
+    info->path = sh;
 
     ret = umh_exec(info, UMH_WAIT_EXEC);
     pr_info("dfroot: usermodehelper_exec returned %d\n", ret);
+    if (ret)
+        goto fail;
     
     /* intentionally fail init to unload immediately; avoids triggering
      * mrdump module-loaded callbacks on MTK devices */
     return -ENODEV;
+
+fail:
+    restore_text_patches();
+    WRITE_ONCE(*selinux_state, selinux_original);
+    return ret;
 }
 
 /* some kernels' cfi_init walks both __cfi_jt_init_module and __cfi_jt_cleanup_module
