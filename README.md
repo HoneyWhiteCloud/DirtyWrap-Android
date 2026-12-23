@@ -76,7 +76,7 @@ Other subcommands:
 /data/local/tmp/dw_netd_root_full stage1           # Stage 1 only (crash_dump bridge -> libc++ hook -> LKM)
 ```
 
-Every run creates a timestamped log next to the executable, named `dirtywrap_<YYYYMMDD_HHMMSS>.log` (for example `dirtywrap_20261222_222826.log`). Console stdout/stderr is mirrored to the file with per-line timestamps; the active log path is printed at startup as `[*] log file: ...`.
+Every run creates a timestamped log next to the executable, named `dirtywrap_<YYYYMMDD_HHMMSS>.log` (for example `dirtywrap_20261222_222826.log`). Console stdout/stderr is mirrored to the file with per-line timestamps; the active log path is printed at startup as `[*] log file: ...`. The header also records a device snapshot: kernel/uname, Android release/SDK/build fingerprint, product/model/ABI, boot verification/SELinux state, uid/gid, page size, seccomp/capabilities, KMI hint, kallsyms route hints (`splice_to_socket`), kTLS status and presence of the exploit's key paths.
 
 **Recovery:** reboot the device. Page-cache patches, the LKM and SELinux state all reset.
 

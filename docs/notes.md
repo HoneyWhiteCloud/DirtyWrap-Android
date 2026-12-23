@@ -89,6 +89,11 @@ Reboot to restore Enforcing.
 - Console output keeps its original stdout/stderr stream and ordering; the log file receives the
   same bytes with a `[YYYY-MM-DD HH:MM:SS.mmm]` prefix on every line, plus a startup header and an
   exit-code footer. The active path is printed as `[*] log file: ...`.
+- The startup header includes a device-info snapshot gathered without root: uname/kernel release,
+  Android release/SDK/build fingerprint/product/ABI/boot-state properties, uid/gid, SELinux context
+  and enforce state, seccomp/capabilities, page size and CPU count, a KMI hint, `/proc/kallsyms`
+  route/symbol hints (`splice_to_socket`, `selinux_state`, OEM hooks, etc.), kTLS indicators and the
+  presence of relevant system/vendor paths. The console also gets a one-line device summary.
 
 ## 6. Tested device facts (OnePlus CPH2653, Android 16)
 
